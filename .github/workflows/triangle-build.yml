@@ -1,0 +1,59 @@
+name: Build SimpleTriangleDesktop x64
+on:
+  push:
+    branches: [triangle-build]
+    paths: [.github/workflows/triangle-build.yml]
+permissions:
+  contents: read
+jobs:
+  triangle:
+    if: github.repository == 'ManuelWilde/Xbox-GDK-Samples'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            Samples/IntroGraphics/SimpleTriangleDesktop
+            Kits/DirectXTK12
+            Kits/ATGTelemetry
+            Kits/ATGTK
+      - name: Extract public Microsoft PC GDK
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/microsoft/GDK/releases/download/October-2026-v2610.0.9661/GDK_2610.0.9661.zip'
+          curl.exe -fsSL --retry 2 $url -o D:\pcgdk.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash D:\pcgdk.zip).Hash -ne 'b5773c5fdf0b5b1af0c35f9b7d22cf27d58c6f3fafd4f61e0e01477e0194480b') { throw 'GDK archive digest mismatch' }
+          7z x -y D:\pcgdk.zip -oD:\gdksetup | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $extract = Get-ChildItem D:\gdksetup -Filter ExtractXboxOneDKs.ps1 -Recurse | Select-Object -First 1
+          powershell.exe -NoProfile -File $extract.FullName $extract.Directory.Parent.FullName D:\sdk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile and link Microsoft sample and shaders
+        shell: pwsh
+        run: |
+          $header = Get-ChildItem D:\sdk -Filter grdk.h -Recurse | Where-Object FullName -like '*\windows\include\grdk.h' | Select-Object -First 1
+          if (!$header) { throw 'Missing desktop GDK header' }
+          $env:GameDKCoreLatest = $header.Directory.Parent.Parent.FullName + '\'
+          $makepkg = Get-ChildItem D:\sdk -Filter makepkg.exe -Recurse | Where-Object FullName -like '*\bin\makepkg.exe' | Select-Object -First 1
+          $env:GameDK = $makepkg.Directory.Parent.FullName + '\'
+          $env:Path = $makepkg.Directory.FullName + ';' + $env:Path
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find MSBuild\Current\Bin\MSBuild.exe | Select-Object -First 1
+          $sample = 'Samples\IntroGraphics\SimpleTriangleDesktop'
+          nuget restore "$sample\packages.config" -PackagesDirectory Samples\packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $msbuild "$sample\SimpleTriangleDesktop.sln" /m /nologo /v:minimal /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem . -Recurse -Filter SimpleTriangleDesktop.exe | Select-Object -First 1
+          if (!$exe) { throw 'Executable missing' }
+          New-Item -Type Directory output | Out-Null
+          Copy-Item "$($exe.Directory.FullName)\*" output -Recurse -Exclude *.pdb,*.lib,*.exp,*.ilk
+          (Get-FileHash $exe.FullName).Hash.ToLowerInvariant() | Set-Content output\build.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimpleTriangleDesktop-win64
+          path: output/
+          if-no-files-found: error
+          retention-days: 3
